@@ -17,13 +17,13 @@
 
 ## 数据流
 
-用户上传简历并填写岗位 → `streamlit_app.py` 把文件写进临时目录 → `parser.py` 解析出文字 → `llm.py` 拼好提示词调用 DeepSeek → 模型返回 JSON 存进 `session_state` → 页面渲染评分和建议 → `exporter.py` 在内存生成 Word / PDF 字节 → 浏览器直接下载。
+用户上传简历并填写岗位 → `streamlit_app.py` 把文件写进临时目录 → `parser.py` 解析出文字 → `llm.py` 拼好提示词调用 DeepSeek → 模型返回 JSON 存进 `session_state` → 页面渲染诊断表和建议 → `exporter.py` 在内存生成 Word / PDF 字节 → 浏览器直接下载。
 
 ## 五句话说明
 
 1. 这是一个把简历和岗位做匹配分析的网页工具。
 2. 用户上传 Word 或 PDF 简历，并填写目标岗位。
-3. 后端解析出简历文字，交给 DeepSeek 生成评分、缺失点和改写建议。
+3. 后端解析出简历文字，交给 DeepSeek 生成能力诊断表（四档结论 + 原文依据）、缺失点和改写建议。
 4. 结果在页面上展示，并可直接下载为 Word 或 PDF。
 5. 模型 Key 只存在服务端环境变量里，云端不保存任何上传文件。
 
