@@ -69,12 +69,7 @@ LEVEL_LABELS = {
 
 
 def render_analysis(analysis):
-    score = analysis.get("score")
-    if score is not None:
-        st.metric("综合评分", f"{score} / 100")
-    match_score = analysis.get("match_score")
-    if match_score is not None:
-        st.metric("JD 匹配度", f"{match_score} / 100")
+
     if analysis.get("overall"):
         st.subheader("总体评价")
         st.write(analysis["overall"])

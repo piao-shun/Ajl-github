@@ -136,7 +136,8 @@ def test_direction_prompt_does_not_regress_jd_prompt():
 
     assert "level" not in base
     assert "table" not in base
-    assert "match_score" in with_jd
+    # match_score 字段已删除，JD prompt 里不应再出现
+    assert "match_score" not in with_jd
 
     profile = {
         "direction": "backend",

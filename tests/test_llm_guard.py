@@ -23,11 +23,13 @@ def test_normal_text_calls_model_once(monkeypatch):
 
     def fake_chat(*args, **kwargs):
         calls.append(kwargs)
-        return '{"score": 80}'
+        return '{"overall": "结构清晰"}'
 
     monkeypatch.setattr(llm, "chat", fake_chat)
 
     result = llm.analyze_resume(LONG_TEXT)
 
     assert len(calls) == 1
-    assert result["score"] == 80
+    # analyze_resume 只透传模型 JSON，新输出结构里已无 score
+    assert result["overall"] == "结构清晰"
+    assert "score" not in result

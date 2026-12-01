@@ -24,7 +24,7 @@ def build_analysis_prompt(raw_text, target_job="", background="", jd=""):
     if jd_text:
         extra_fields = (
             ',\n'
-            '  "match_score": 0 到 100 的整数（简历与岗位 JD 的匹配度）,\n'
+
             '  "jd_hits": ["简历已满足的 JD 要求"],\n'
             '  "jd_gaps": ["简历缺失的 JD 要求"]'
         )
@@ -40,7 +40,7 @@ def build_analysis_prompt(raw_text, target_job="", background="", jd=""):
 
 请审阅下面的简历，输出一个 JSON 对象，字段如下：
 {{
-  "score": 0 到 100 的整数,
+
   "overall": "150 字以内的总体评价",
   "suggestions": [
     {{

@@ -47,13 +47,6 @@ def build_docx(analysis, source_name=""):
     if source_name:
         _add_para(doc, f"来源文件：{source_name}", size=9, color=(120, 120, 120))
 
-    score = analysis.get("score")
-    if score is not None:
-        _add_para(doc, f"综合评分：{score}", size=13, bold=True, color=(192, 80, 77))
-
-    match_score = analysis.get("match_score")
-    if match_score is not None:
-        _add_para(doc, f"JD 匹配度：{match_score} / 100", size=13, bold=True, color=(60, 110, 160))
 
     if analysis.get("overall"):
         _add_para(doc, "总体评价", size=13, bold=True)
@@ -116,12 +109,7 @@ def build_pdf(analysis, source_name=""):
     story = [Paragraph("简历修改建议", styles["title"])]
     if source_name:
         story.append(Paragraph(f"来源文件：{_esc(source_name)}", styles["small"]))
-    score = analysis.get("score")
-    if score is not None:
-        story.append(Paragraph(f"综合评分：{score}", styles["h"]))
-    match_score = analysis.get("match_score")
-    if match_score is not None:
-        story.append(Paragraph(f"JD 匹配度：{match_score} / 100", styles["h"]))
+
     if analysis.get("overall"):
         story.append(Paragraph("总体评价", styles["h"]))
         story.append(Paragraph(_esc(analysis["overall"]), styles["body"]))

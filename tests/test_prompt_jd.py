@@ -20,7 +20,8 @@ def test_with_jd_prompt_contains_jd_and_new_fields():
 
     assert "岗位 JD" in prompt
     assert JD in prompt
-    assert "match_score" in prompt
+    # match_score 字段已从 schema 删除，任何情况下都不应再出现
+    assert "match_score" not in prompt
     assert "jd_hits" in prompt
     assert "jd_gaps" in prompt
 
