@@ -356,9 +356,10 @@ def _validate_job_data(data, has_jd):
         if not isinstance(match, dict):
             problems.append("提供了 JD 时 match 必须存在")
         else:
-            score = match.get("score")
-            if not isinstance(score, int) or isinstance(score, bool) or not (0 <= score <= 100):
-                problems.append("match.score 必须是 0-100 的整数")
+            for field in ("jd_hits", "jd_gaps"):
+                value = match.get(field)
+                if not isinstance(value, list) or any(not isinstance(x, str) for x in value):
+                    problems.append(f"match.{field} 必须是字符串列表")
     return problems
 
 
@@ -420,7 +421,7 @@ def match_job(resume_text, job_title, jd_text=""):
                     "请严格按 JSON schema 重新输出：table 必须正好 5 行，每行含 index（1..5）、"
                     "item、level、evidence、note；"
                     + (
-                        "提供了 JD 时 match 必须存在且 score 是 0-100 的整数。"
+                        "提供了 JD 时 match 必须存在且 jd_hits/jd_gaps 必须是字符串列表。"
                         if has_jd
                         else "未提供 JD 时 match 必须是 null。"
                     )
@@ -527,7 +528,7 @@ def match_job(resume_text, job_title, jd_text=""):
     if has_jd and isinstance(data.get("match"), dict):
         raw_match = data["match"]
         match = {
-            "score": int(raw_match.get("score")),
+
             "jd_hits": [str(x) for x in (raw_match.get("jd_hits") or []) if str(x).strip()],
             "jd_gaps": [str(x) for x in (raw_match.get("jd_gaps") or []) if str(x).strip()],
         }

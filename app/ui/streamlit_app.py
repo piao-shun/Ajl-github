@@ -37,7 +37,7 @@ from app.core.profile import build_profile
 st.set_page_config(page_title="简历助手 jl", layout="wide")
 st.title("简历助手 jl")
 st.caption("上传简历 → AI 给出针对性修改意见 → 导出 Word / PDF")
-st.caption("直线匹配 = 一次调用出结果；Agent 循环 = 模型自主调工具，更慢但可追溯。")
+
 
 # 访问口令：只有设置了 ACCESS_CODE 才生效，本地不设则完全跳过
 _access_code = os.getenv("ACCESS_CODE", "").strip()
@@ -130,59 +130,6 @@ def render_agent_trace(trace):
         st.table(rows)
 
 
-def render_direction(result, profile):
-    total = len(profile.get("core", []))
-    if result.get("partial"):
-        returned = result.get("returned", len(result.get("table", [])))
-        st.warning(f"本次只返回了 {returned}/{total} 项，缺失项已标注，建议再点一次重试")
-    st.subheader(f"方向诊断：{profile.get('name', '')}")
-    if result.get("summary"):
-        st.write(result["summary"])
-
-    rows = []
-    for row in result.get("table", []):
-        rows.append(
-            {
-                "要求": row.get("item", ""),
-                "状态": LEVEL_LABELS.get(row.get("level"), LEVEL_LABELS["unknown"]),
-                "依据": row.get("evidence", ""),
-                "说明": row.get("note", ""),
-            }
-        )
-    st.table(rows)
-    st.caption("以上为行业通用要求，具体岗位以 JD 为准")
-
-    missing_rows = [
-        row for row in result.get("table", []) if "未返回" in row.get("note", "")
-    ]
-    if missing_rows:
-        with st.expander("为什么有些是未体现？"):
-            debug = result.get("_debug") or {}
-            st.write("第一次返回（截断 800 字）：")
-            st.text(debug.get("raw_first", ""))
-            if debug.get("raw_second"):
-                st.write("第二次返回（截断 800 字）：")
-                st.text(debug.get("raw_second", ""))
-            st.write(f"命中的序号：{debug.get('matched_indexes', [])}")
-
-    priorities = result.get("priorities") or []
-    if priorities:
-        st.subheader("优先补什么")
-        for entry in priorities:
-            st.markdown(f"**{entry.get('item', '')}**")
-            st.markdown(f"- 为什么：{entry.get('reason', '')}")
-            st.markdown(f"- 怎么补：{entry.get('how', '')}")
-    elif any(row.get("level") in ("missing", "partial") for row in result.get("table", [])):
-        # 表格里有缺口却没有任何补强建议：明确提示，不允许整块空白
-        st.info("模型没有给出补强建议，可点重新诊断")
-
-    if result.get("trace"):
-        render_agent_trace(result["trace"])
-
-    keywords = profile.get("search_keywords") or []
-    if keywords:
-        st.link_button("去 BOSS 看这类岗位", search_url(keywords[0]))
-
 
 def render_job_result(result):
     st.subheader(f"岗位诊断：{result.get('direction', '')}")
@@ -208,6 +155,36 @@ def render_job_result(result):
             st.markdown(f"- 怎么补：{entry.get('how', '')}")
     elif any(row.get("level") in ("missing", "partial") for row in result.get("table", [])):
         st.info("模型没有给出补强建议，可点重新诊断")
+
+
+def render_agent_review(result):
+    """Agent 复核结果的渲染：报错只提示一行不影响主结果，成功渲染表格与轨迹。"""
+    if "error" in result:
+        st.warning(result["error"])
+        if result.get("trace"):
+            render_agent_trace(result["trace"])
+        return
+    if result.get("summary"):
+        st.write(result["summary"])
+    rows = [
+        {
+            "能力": row.get("item", ""),
+            "状态": LEVEL_LABELS.get(row.get("level"), LEVEL_LABELS["unknown"]),
+            "依据": row.get("evidence", ""),
+            "说明": row.get("note", ""),
+        }
+        for row in result.get("table", [])
+    ]
+    st.table(rows)
+    priorities = result.get("priorities") or []
+    if priorities:
+        st.subheader("优先补什么（Agent）")
+        for entry in priorities:
+            st.markdown(f"**{entry.get('item', '')}**")
+            st.markdown(f"- 为什么：{entry.get('reason', '')}")
+            st.markdown(f"- 怎么补：{entry.get('how', '')}")
+    if result.get("trace"):
+        render_agent_trace(result["trace"])
 
 
 with st.sidebar:
@@ -279,39 +256,15 @@ with left:
 with right:
     st.subheader("目标岗位")
 
-    # 快捷按钮只做一件事：把岗位名填进下面的输入框，不绕过任何逻辑；用户仍可改成任意岗位名
-    preset_jobs = ["后端开发", "前端开发", "嵌入式", "测试", "大模型应用", "通信工程", "技术支持", "数据分析"]
-    for row_names in (preset_jobs[:4], preset_jobs[4:]):
-        preset_cols = st.columns(4)
-        for col, name in zip(preset_cols, row_names):
-            col.button(
-                name,
-                key=f"preset_{name}",
-                on_click=lambda n=name: st.session_state.update({"job_title": n}),
-                use_container_width=True,
-            )
-
-    job_title = st.text_input(
-        "目标岗位",
-        key="job_title",
-        placeholder="例：通信工程师 / 实施工程师 / 后端开发 / 数据运营",
-    )
-    job_jd = st.text_area(
-        "岗位 JD（选填，粘贴后更准）",
-        key="job_jd",
-        placeholder="把招聘信息里的职责与要求整段粘进来",
-        height=220,
-    )
-    background = st.text_area(
-        "你的背景 / 想做什么职业",
-        placeholder="例如：通信工程大三，做过单片机项目，在中国移动实习，想进入通信行业做研发",
-        height=200,
-    )
+    job_title = st.text_input("目标岗位", key="job_title")
+    job_jd = st.text_area("岗位 JD（选填）", key="job_jd", height=220)
+    background = st.text_area("你的背景 / 想做什么职业", height=200)
 
     job_title_value = (job_title or "").strip()
     start_disabled = not job_title_value
     if start_disabled:
         st.caption("请先填目标岗位")
+    use_agent = st.checkbox("用 Agent 复核（慢约 10 秒，会自己翻简历）", key="use_agent")
     action_cols = st.columns(2)
     with action_cols[0]:
         if st.button("开始分析", type="primary", disabled=start_disabled):
@@ -330,6 +283,18 @@ with right:
                     st.session_state["job_fingerprint"] = config.jd_fingerprint(jd_text)
                     st.session_state["job_title_used"] = job_title_value
                     st.session_state["active_view"] = "job"
+                if use_agent:
+                    # Agent 复核：报错不影响主结果，只会在结果下方提示一行
+                    with st.spinner("Agent 正在复核（自主翻简历，约 10 秒）..."):
+                        try:
+                            # run_agent 的第一参数是 build_profile 的事实库，不是原文
+                            agent_profile = build_profile(raw_text)
+                            st.session_state["agent_result"] = run_agent(agent_profile, job_title_value)
+                        except Exception as exc:
+                            st.session_state["agent_result"] = {"error": f"Agent 复核失败：{exc}"}
+                else:
+                    # 不勾时清掉上一次的复核结果，避免旧内容混进本轮渲染
+                    st.session_state.pop("agent_result", None)
     with action_cols[1]:
         if st.button("生成修改意见", type="primary"):
             if not config.API_KEY:
@@ -371,10 +336,15 @@ if active_view == "job" and job_result:
         result_tabs = st.tabs(["能力诊断", "JD 匹配"])
         with result_tabs[0]:
             render_job_result(job_result)
+            agent_result = st.session_state.get("agent_result")
+            if agent_result:
+                st.divider()
+                st.subheader("Agent 复核")
+                render_agent_review(agent_result)
         with result_tabs[1]:
             match = job_result.get("match")
             if match:
-                st.metric("JD 匹配度", f"{match['score']} / 100")
+
                 hit_col, gap_col = st.columns(2)
                 with hit_col:
                     st.subheader("已命中要求")

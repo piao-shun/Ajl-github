@@ -362,11 +362,11 @@ def test_match_job_without_jd_returns_null_match(monkeypatch):
     assert result["direction"] == "后端开发"
 
 
-def test_match_job_with_jd_returns_int_score(monkeypatch):
-    # B：有 JD → table 5 行、match.score 是整数、jd_hits 非空
+def test_match_job_with_jd_returns_hits_and_gaps(monkeypatch):
+    # B：有 JD → table 5 行、match 不含 score、jd_hits/jd_gaps 是字符串列表
     def fake_chat(messages, **kwargs):
         data = _job_table(5)
-        data["match"] = {"score": 75, "jd_hits": ["熟悉 MySQL"], "jd_gaps": ["有 Docker 经验"]}
+        data["match"] = {"jd_hits": ["熟悉 MySQL"], "jd_gaps": ["有 Docker 经验"]}
         return json.dumps(data, ensure_ascii=False)
 
     monkeypatch.setattr(job_profile, "chat", fake_chat)
@@ -375,8 +375,12 @@ def test_match_job_with_jd_returns_int_score(monkeypatch):
 
     assert "error" not in result
     assert len(result["table"]) == 5
-    assert isinstance(result["match"]["score"], int)
-    assert result["match"]["jd_hits"]
+    match = result["match"]
+    assert "score" not in match
+    for field in ("jd_hits", "jd_gaps"):
+        assert isinstance(match[field], list)
+        assert all(isinstance(x, str) for x in match[field])
+    assert match["jd_hits"]
 
 
 def test_build_job_prompt_includes_title_and_jd():

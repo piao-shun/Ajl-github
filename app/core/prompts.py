@@ -155,7 +155,9 @@ JOB_SYSTEM_PROMPT = (
     "不许因为岗位陌生就拒答：实在无法判断时，table 仍给满 5 行、level 全部标 unknown，并在 note 里说明原因。"
     "table 必须正好 5 行：先判断「目标岗位」在招聘市场最常被要求的 5 项能力，按重要性排序，index 从 1 到 5。"
     "priorities 的 index 指向 table 第几行（1..5），是唯一主键，不得越界、不得重复；item 只是展示文案。"
-    "提供了岗位 JD 时：table 的 5 项能力与 match 的 jd_hits/jd_gaps 都必须来自 JD 原文，match.score 是 0-100 的整数。"
+    "priorities 的 how 必须是可交付的一步（明确做出什么东西），禁止「系统学习」「考取认证」「多加练习」这类空话。"
+    "提供了岗位 JD 时：table 的 5 项能力与 match 的 jd_hits/jd_gaps 都必须来自 JD 原文。"
+    "jd_hits 每一条必须能在 JD 原文里找到对应句子；学历、专业、在读、实习经历这类背景符合不算命中，不许列进 jd_hits。"
     "没有提供 JD 时：table 用该岗位的行业通用要求，summary 里写明「未提供 JD，以下为行业通用要求」，match 必须是 null。"
     "所有内容用简体中文。只输出 JSON。"
 )
@@ -191,7 +193,7 @@ def build_job_prompt(profile_text, job_title, jd_text=""):
   "priorities": [
     {{"index": 1, "item": "table 里的条目名", "reason": "为什么最该补", "how": "具体怎么补，一条可执行路径"}}
   ],
-  "match": null 或 {{"score": 0到100的整数, "jd_hits": ["简历已满足的 JD 原文要求"], "jd_gaps": ["简历缺失的 JD 原文要求"]}}
+  "match": null 或 {{"jd_hits": ["简历已满足的 JD 原文要求"], "jd_gaps": ["简历缺失的 JD 原文要求"]}}
 }}
 
 table 必须正好 5 行（index 1..5），按该岗位招聘要求的重要性排序；priorities 的 index 指向 table 第几行。
