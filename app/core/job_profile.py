@@ -6,7 +6,7 @@ from urllib.parse import quote
 
 from app import config
 from app.core.llm import _safe_json, chat
-from app.core.prompts import DIRECTION_SYSTEM_PROMPT, build_direction_prompt
+from app.core.prompts import DIRECTION_SYSTEM_PROMPT, JOB_SYSTEM_PROMPT, build_direction_prompt, build_job_prompt
 
 PROFILES_PATH = config.DATA_DIR / "job_profiles.json"
 
@@ -332,3 +332,212 @@ def search_url(keyword):
     # 关键词做 URL 编码，中文不会让链接失效
     # 故意不加城市参数：定位交给 BOSS 平台按用户当前城市自动决定
     return f"https://www.zhipin.com/web/geek/job?query={quote(keyword)}"
+
+def _validate_job_data(data, has_jd):
+    """match_job 的硬校验：table 必须正好 5 行且字段合法；有 JD 时 match 必须带 0-100 整数分。"""
+    if not isinstance(data, dict):
+        return ["模型返回的不是 JSON 对象"]
+    problems = []
+    table = data.get("table")
+    if not isinstance(table, list) or len(table) != 5:
+        shown = len(table) if isinstance(table, list) else "缺失"
+        problems.append(f"table 必须正好 5 行（当前 {shown} 行）")
+    else:
+        for position, row in enumerate(table, 1):
+            if not isinstance(row, dict):
+                problems.append(f"table 第 {position} 行不是对象")
+                continue
+            if not str(row.get("item") or "").strip():
+                problems.append(f"table 第 {position} 行 item 为空")
+            if row.get("level") not in VALID_LEVELS:
+                problems.append(f"table 第 {position} 行 level 必须是 have/partial/missing/unknown")
+    if has_jd:
+        match = data.get("match")
+        if not isinstance(match, dict):
+            problems.append("提供了 JD 时 match 必须存在")
+        else:
+            score = match.get("score")
+            if not isinstance(score, int) or isinstance(score, bool) or not (0 <= score <= 100):
+                problems.append("match.score 必须是 0-100 的整数")
+    return problems
+
+
+def _normalize_job_row(row, position):
+    """把模型的一行整理成固定结构；level 非法时归 unknown。"""
+    level = row.get("level")
+    if level not in VALID_LEVELS:
+        level = "unknown"
+    return {
+        "index": position,
+        "item": str(row.get("item") or ""),
+        "level": level,
+        "evidence": row.get("evidence", "") or "",
+        "note": row.get("note", "") or "",
+    }
+
+
+def match_job(profile, job_title, jd_text=""):
+    """按任意目标岗位做一次能力诊断；有 JD 时附带逐条匹配结果。
+
+    profile 参数是简历原文文本。旧的 match_direction / 方向逻辑保留，但不再被 UI 主路径调用。
+    """
+    profile_text = str(profile or "").strip()
+    job = str(job_title or "").strip()
+    if not job:
+        return {"error": "请先填写目标岗位"}
+    if len(profile_text) < config.MIN_TEXT_CHARS:
+        # 与 analyze_resume 同一条红线：文本太短时调模型只会得到编造内容
+        return {
+            "error": "简历文本过短（少于 50 个字符），未调用模型。请上传可复制文字的 PDF 或 .docx。"
+        }
+
+    jd_text, jd_truncated = config.prepare_jd(jd_text)
+    has_jd = bool(jd_text.strip())
+    messages = [
+        {"role": "system", "content": JOB_SYSTEM_PROMPT},
+        {"role": "user", "content": build_job_prompt(profile_text, job, jd_text)},
+    ]
+
+    first_content = ""
+    second_content = ""
+    try:
+        first_content = chat(messages, json_mode=True)
+    except Exception as exc:
+        return {"error": f"调用模型失败：{exc}"}
+
+    data = _safe_json(first_content)
+    problems = _validate_job_data(data, has_jd)
+
+    if problems:
+        # 校验失败附问题描述重试一次，与 match_direction 同一套机制
+        retry_messages = messages + [
+            {
+                "role": "user",
+                "content": (
+                    f"你上一次的返回不合格：{'；'.join(problems)}。"
+                    "请严格按 JSON schema 重新输出：table 必须正好 5 行，每行含 index（1..5）、"
+                    "item、level、evidence、note；"
+                    + (
+                        "提供了 JD 时 match 必须存在且 score 是 0-100 的整数。"
+                        if has_jd
+                        else "未提供 JD 时 match 必须是 null。"
+                    )
+                    + "只输出 JSON，不要任何解释。"
+                ),
+            }
+        ]
+        try:
+            second_content = chat(retry_messages, json_mode=True)
+        except Exception as exc:
+            return {"error": f"调用模型失败：{exc}"}
+
+        data = _safe_json(second_content)
+        problems = _validate_job_data(data, has_jd)
+        if problems:
+            # 两次都失败：只回 error，绝不带 table 或分数
+            return {
+                "error": "模型返回格式异常，请重试",
+                "debug": {
+                    "problems": problems,
+                    "raw_first": (first_content or "")[:800],
+                    "raw_second": (second_content or "")[:800],
+                },
+            }
+
+    rows = [row for row in (data.get("table") or []) if isinstance(row, dict)]
+    # 按 index 对齐 1..5；缺失/重复/越界的行按顺序补进空位，最终恒为 5 行
+    aligned = {}
+    leftover = []
+    seen_indexes = set()
+    for row in rows:
+        try:
+            idx = int(row.get("index"))
+        except (TypeError, ValueError):
+            idx = None
+        if idx is not None and 1 <= idx <= 5 and idx not in seen_indexes:
+            seen_indexes.add(idx)
+            aligned[idx] = row
+        else:
+            leftover.append(row)
+
+    table = []
+    for position in range(1, 6):
+        if position in aligned:
+            table.append(_normalize_job_row(aligned[position], position))
+    fill = 0
+    while len(table) < 5 and fill < len(leftover):
+        table.append(_normalize_job_row(leftover[fill], len(table) + 1))
+        fill += 1
+    while len(table) < 5:
+        # 极端兜底：行数仍不足时补 unknown 空行，保证结构恒为 5 行
+        table.append(
+            {"index": len(table) + 1, "item": "", "level": "unknown", "evidence": "", "note": "模型未返回此项"}
+        )
+
+    # priorities 三级绑定（与 normalize_direction_result 同一原则：绝不静默丢弃）
+    priorities = []
+    for entry in data.get("priorities") or []:
+        if not isinstance(entry, dict):
+            continue
+        item_text = _row_item(entry)
+        matched_row = None
+        try:
+            idx = int(entry.get("index"))
+        except (TypeError, ValueError):
+            idx = None
+        if idx is not None and 1 <= idx <= len(table):
+            matched_row = table[idx - 1]
+        if matched_row is None and item_text:
+            normalized = _normalize_text(item_text)
+            if normalized:
+                for row in table:
+                    if _normalize_text(row["item"]) == normalized:
+                        matched_row = row
+                        break
+            if matched_row is None:
+                for row in table:
+                    row_norm = _normalize_text(row["item"])
+                    if row_norm and (row_norm in normalized or normalized in row_norm):
+                        matched_row = row
+                        break
+        if matched_row is not None:
+            priorities.append(
+                {
+                    "index": matched_row["index"],
+                    "item": matched_row["item"],
+                    "reason": entry.get("reason", "") or "",
+                    "how": entry.get("how", "") or "",
+                    "level": matched_row["level"],
+                }
+            )
+        else:
+            priorities.append(
+                {
+                    "index": None,
+                    "item": item_text,
+                    "reason": entry.get("reason", "") or "",
+                    "how": entry.get("how", "") or "",
+                    "level": "unknown",
+                }
+            )
+
+    match = None
+    if has_jd and isinstance(data.get("match"), dict):
+        raw_match = data["match"]
+        match = {
+            "score": int(raw_match.get("score")),
+            "jd_hits": [str(x) for x in (raw_match.get("jd_hits") or []) if str(x).strip()],
+            "jd_gaps": [str(x) for x in (raw_match.get("jd_gaps") or []) if str(x).strip()],
+        }
+
+    return {
+        "direction": job,
+        "summary": (data.get("summary") or "")[:200],
+        "table": table,
+        "priorities": priorities,
+        "match": match,
+        "_debug": {
+            "table_raw_count": len(rows),
+            "priorities_raw_count": len(data.get("priorities") or []),
+        },
+    }

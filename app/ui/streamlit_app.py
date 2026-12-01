@@ -29,7 +29,7 @@ for _secret_key in ("DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL", "DEEPSEEK_MODEL", "
 from app import config
 from app.core.agent import run_agent
 from app.core.exporter import build_docx, build_pdf
-from app.core.job_profile import load_profiles, match_direction, search_url
+from app.core.job_profile import load_profiles, match_direction, match_job, search_url
 from app.core.llm import analyze_resume
 from app.core.parser import parse_resume
 from app.core.profile import build_profile
@@ -184,6 +184,32 @@ def render_direction(result, profile):
         st.link_button("去 BOSS 看这类岗位", search_url(keywords[0]))
 
 
+def render_job_result(result):
+    st.subheader(f"岗位诊断：{result.get('direction', '')}")
+    if result.get("summary"):
+        st.write(result["summary"])
+    rows = [
+        {
+            "能力": row.get("item", ""),
+            "状态": LEVEL_LABELS.get(row.get("level"), LEVEL_LABELS["unknown"]),
+            "依据": row.get("evidence", ""),
+            "说明": row.get("note", ""),
+        }
+        for row in result.get("table", [])
+    ]
+    st.table(rows)
+    st.caption("能力项由模型按该岗位的招聘要求判断，仅供参考")
+    priorities = result.get("priorities") or []
+    if priorities:
+        st.subheader("优先补什么")
+        for entry in priorities:
+            st.markdown(f"**{entry.get('item', '')}**")
+            st.markdown(f"- 为什么：{entry.get('reason', '')}")
+            st.markdown(f"- 怎么补：{entry.get('how', '')}")
+    elif any(row.get("level") in ("missing", "partial") for row in result.get("table", [])):
+        st.info("模型没有给出补强建议，可点重新诊断")
+
+
 with st.sidebar:
     st.header("当前配置")
     st.write(f"模型：`{config.MODEL}`")
@@ -251,19 +277,29 @@ with left:
     st.caption(f"文件：{parsed['filename']}　字符数：{parsed['char_count']}")
     st.text_area("简历原文", parsed["raw_text"], height=420, disabled=True)
 with right:
-    st.subheader("补充信息")
+    st.subheader("目标岗位")
 
-    direction_keys = list(profiles.keys())
-    direction_names = [profiles[key]["name"] for key in direction_keys]
-    selected_name = st.selectbox("想去的方向", ["不选方向"] + direction_names)
-    selected_direction = None
-    if selected_name in direction_names:
-        selected_direction = direction_keys[direction_names.index(selected_name)]
+    # 快捷按钮只做一件事：把岗位名填进下面的输入框，不绕过任何逻辑；用户仍可改成任意岗位名
+    preset_jobs = ["后端开发", "前端开发", "嵌入式", "测试", "大模型应用", "通信工程", "技术支持", "数据分析"]
+    for row_names in (preset_jobs[:4], preset_jobs[4:]):
+        preset_cols = st.columns(4)
+        for col, name in zip(preset_cols, row_names):
+            col.button(
+                name,
+                key=f"preset_{name}",
+                on_click=lambda n=name: st.session_state.update({"job_title": n}),
+                use_container_width=True,
+            )
 
-    target_job = st.text_input("目标岗位", placeholder="例如：通信算法工程师 / 后端开发 / 产品经理")
-    jd_input = st.text_area(
-        "岗位 JD（可选，粘贴招聘信息全文）",
-        placeholder="把招聘信息里的岗位职责、任职要求整段粘贴进来",
+    job_title = st.text_input(
+        "目标岗位",
+        key="job_title",
+        placeholder="例：通信工程师 / 实施工程师 / 后端开发 / 数据运营",
+    )
+    job_jd = st.text_area(
+        "岗位 JD（选填，粘贴后更准）",
+        key="job_jd",
+        placeholder="把招聘信息里的职责与要求整段粘进来",
         height=220,
     )
     background = st.text_area(
@@ -272,103 +308,91 @@ with right:
         height=200,
     )
 
-    tab_direction, tab_jd = st.tabs(["方向诊断", "JD 精筛"])
-
-    with tab_direction:
-        diag_mode = st.radio(
-            "诊断模式", ["直线匹配", "Agent 循环"], horizontal=True, key="diag_mode"
-        )
-        if st.button("诊断这个方向", type="primary", disabled=(not selected_direction)):
-            if not selected_direction:
-                st.warning("先在上方选择一个方向")
-            elif not config.API_KEY:
-                st.error("缺少 API Key，无法调用模型。请在 .env 或 Secrets 中填写后重启。")
-            else:
-                direction_text = parsed["raw_text"]
-                if len(direction_text) > MAX_CHARS:
-                    direction_text = direction_text[:MAX_CHARS]
-                    st.warning("简历较长，仅分析前 15000 字")
-                if diag_mode == "Agent 循环":
-                    with st.spinner("Agent 正在诊断方向（自主调工具，可能更慢）..."):
-                        # 事实库只放内存；LOCAL_STORE 默认关闭，不落盘
-                        profile = build_profile(direction_text)
-                        st.session_state["agent_result"] = run_agent(profile, selected_direction)
-                        st.session_state["agent_key"] = selected_direction
-                        st.session_state["direction_mode"] = "agent"
-                        st.session_state["active_view"] = "direction"
-                else:
-                    with st.spinner("AI 正在诊断方向..."):
-                        st.session_state["direction_result"] = match_direction(
-                            direction_text,
-                            selected_direction,
-                            profiles[selected_direction],
-                            background,
-                        )
-                        st.session_state["direction_key"] = selected_direction
-                        st.session_state["direction_mode"] = "line"
-                        # 两块结果互斥：只显示最近一次操作的那一块
-                        st.session_state["active_view"] = "direction"
-
-    with tab_jd:
-        if st.button("生成修改意见", type="primary"):
+    job_title_value = (job_title or "").strip()
+    start_disabled = not job_title_value
+    if start_disabled:
+        st.caption("请先填目标岗位")
+    action_cols = st.columns(2)
+    with action_cols[0]:
+        if st.button("开始分析", type="primary", disabled=start_disabled):
             if not config.API_KEY:
                 st.error("缺少 API Key，无法调用模型。请在 .env 或 Secrets 中填写后重启。")
             else:
-                # 简历太长时只分析前 15000 字，控制 token 消耗
                 raw_text = parsed["raw_text"]
                 if len(raw_text) > MAX_CHARS:
                     raw_text = raw_text[:MAX_CHARS]
                     st.warning("简历较长，仅分析前 15000 字")
-                # JD 超过上限时截断，避免 prompt 过长
-                jd_text, jd_truncated = config.prepare_jd(jd_input)
+                jd_text, jd_truncated = config.prepare_jd(job_jd)
+                if jd_truncated:
+                    st.warning("JD 较长，仅比对前 3000 字")
+                with st.spinner("AI 正在分析岗位匹配..."):
+                    st.session_state["job_result"] = match_job(raw_text, job_title_value, jd_text)
+                    st.session_state["job_fingerprint"] = config.jd_fingerprint(jd_text)
+                    st.session_state["job_title_used"] = job_title_value
+                    st.session_state["active_view"] = "job"
+    with action_cols[1]:
+        if st.button("生成修改意见", type="primary"):
+            if not config.API_KEY:
+                st.error("缺少 API Key，无法调用模型。请在 .env 或 Secrets 中填写后重启。")
+            else:
+                raw_text = parsed["raw_text"]
+                if len(raw_text) > MAX_CHARS:
+                    raw_text = raw_text[:MAX_CHARS]
+                    st.warning("简历较长，仅分析前 15000 字")
+                jd_text, jd_truncated = config.prepare_jd(job_jd)
                 if jd_truncated:
                     st.warning("JD 较长，仅比对前 3000 字")
                 with st.spinner("AI 正在分析简历..."):
                     st.session_state["analysis"] = analyze_resume(
-                        raw_text, target_job, background, jd_text
+                        raw_text, job_title_value, background, jd_text
                     )
                     st.session_state["source_name"] = parsed["filename"]
                     st.session_state["jd_fingerprint"] = config.jd_fingerprint(jd_text)
-                    # 两块结果互斥：只显示最近一次操作的那一块
                     st.session_state["active_view"] = "jd"
 
 active_view = st.session_state.get("active_view")
 
-if active_view == "direction":
-    # 两种模式的结果分开存（direction_result / agent_result），互不覆盖；
-    # 渲染时按"最近一次诊断用的模式"取对应结果
-    if st.session_state.get("direction_mode") == "agent":
-        result = st.session_state.get("agent_result")
-        direction_profile = profiles.get(st.session_state.get("agent_key", ""))
+job_result = st.session_state.get("job_result")
+if active_view == "job" and job_result:
+    st.divider()
+    if "error" in job_result:
+        # 失败态绝不渲染表格或分数
+        st.error(job_result["error"])
+        error_debug = job_result.get("debug") or {}
+        if error_debug:
+            with st.expander("查看模型原始返回（调试）"):
+                st.write(f"问题：{error_debug.get('problems', [])}")
+                st.write("第一次返回（截断 800 字）：")
+                st.text(error_debug.get("raw_first", ""))
+                if error_debug.get("raw_second"):
+                    st.write("第二次返回（截断 800 字）：")
+                    st.text(error_debug.get("raw_second", ""))
     else:
-        result = st.session_state.get("direction_result")
-        direction_profile = profiles.get(st.session_state.get("direction_key", ""))
-    if result:
-        st.divider()
-        if "error" in result:
-            # 模型出错和简历没写要彻底分开：这里只报错，绝不渲染"未体现"表格
-            st.error(result["error"])
-            if result.get("trace"):
-                render_agent_trace(result["trace"])
-            error_debug = result.get("debug") or {}
-            if error_debug:
-                with st.expander("查看模型原始返回（调试）"):
-                    st.write(f"问题：{error_debug.get('problems', [])}")
-                    st.write("第一次返回（截断 800 字）：")
-                    st.text(error_debug.get("raw_first", ""))
-                    if error_debug.get("raw_second"):
-                        st.write("第二次返回（截断 800 字）：")
-                        st.text(error_debug.get("raw_second", ""))
-        else:
-            if direction_profile:
-                render_direction(result, direction_profile)
+        result_tabs = st.tabs(["能力诊断", "JD 匹配"])
+        with result_tabs[0]:
+            render_job_result(job_result)
+        with result_tabs[1]:
+            match = job_result.get("match")
+            if match:
+                st.metric("JD 匹配度", f"{match['score']} / 100")
+                hit_col, gap_col = st.columns(2)
+                with hit_col:
+                    st.subheader("已命中要求")
+                    for item in match.get("jd_hits") or []:
+                        st.markdown(f"- {item}")
+                with gap_col:
+                    st.subheader("缺失要求")
+                    for item in match.get("jd_gaps") or []:
+                        st.markdown(f"- {item}")
+            else:
+                st.info("未提供 JD，无法做逐条匹配；把招聘信息粘进来即可")
 
 analysis = st.session_state.get("analysis")
 if active_view == "jd" and analysis:
     st.divider()
     if st.session_state.get("jd_fingerprint", ""):
         stored_jd_fp = st.session_state.get("jd_fingerprint", "")
-        if config.jd_changed(stored_jd_fp, jd_input):
+        if config.jd_changed(stored_jd_fp, job_jd):
             # JD 改了但没重新分析：明确提示，避免用户以为结果还是最新的
             st.info("JD 已修改，请重新分析")
         else:

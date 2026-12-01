@@ -7,6 +7,7 @@ from app.core.job_profile import (
     _normalize_text,
     load_profiles,
     match_direction,
+    match_job,
     normalize_direction_result,
     search_url,
 )
@@ -333,6 +334,107 @@ def test_retry_fills_missing_rows(monkeypatch):
     assert "error" not in result
     assert result.get("partial") is not True
     assert len(result["table"]) == 5
+
+
+def _job_table(n, level="have"):
+    return {
+        "summary": "岗位诊断",
+        "table": [
+            {"index": i, "item": f"能力{i}", "level": level, "evidence": "e", "note": "n"}
+            for i in range(1, n + 1)
+        ],
+        "priorities": [],
+        "match": None,
+    }
+
+
+def test_match_job_without_jd_returns_null_match(monkeypatch):
+    # A：无 JD → table 5 行、match 必须是 null
+    monkeypatch.setattr(
+        job_profile, "chat", lambda messages, **kwargs: json.dumps(_job_table(5), ensure_ascii=False)
+    )
+
+    result = match_job("简历" * 30, "后端开发", "")
+
+    assert "error" not in result
+    assert len(result["table"]) == 5
+    assert result["match"] is None
+    assert result["direction"] == "后端开发"
+
+
+def test_match_job_with_jd_returns_int_score(monkeypatch):
+    # B：有 JD → table 5 行、match.score 是整数、jd_hits 非空
+    def fake_chat(messages, **kwargs):
+        data = _job_table(5)
+        data["match"] = {"score": 75, "jd_hits": ["熟悉 MySQL"], "jd_gaps": ["有 Docker 经验"]}
+        return json.dumps(data, ensure_ascii=False)
+
+    monkeypatch.setattr(job_profile, "chat", fake_chat)
+
+    result = match_job("简历" * 30, "后端开发", "要求熟悉 MySQL，有 Docker 经验")
+
+    assert "error" not in result
+    assert len(result["table"]) == 5
+    assert isinstance(result["match"]["score"], int)
+    assert result["match"]["jd_hits"]
+
+
+def test_build_job_prompt_includes_title_and_jd():
+    # C：prompt 里确实包含岗位名、JD 与简历原文
+    prompt = prompts.build_job_prompt("简历正文内容", "通信工程师", "负责基站设备维护")
+
+    assert "通信工程师" in prompt
+    assert "负责基站设备维护" in prompt
+    assert "简历正文内容" in prompt
+
+
+def test_match_job_retries_when_table_short(monkeypatch):
+    # D：第一次只返回 4 行 → 附问题描述重试一次后成功
+    responses = [
+        json.dumps(_job_table(4), ensure_ascii=False),
+        json.dumps(_job_table(5), ensure_ascii=False),
+    ]
+    calls = []
+
+    def fake_chat(messages, **kwargs):
+        calls.append(messages)
+        return responses[len(calls) - 1]
+
+    monkeypatch.setattr(job_profile, "chat", fake_chat)
+
+    result = match_job("简历" * 30, "后端开发", "")
+
+    assert len(calls) == 2
+    assert "error" not in result
+    assert len(result["table"]) == 5
+
+
+def test_match_job_two_failures_returns_error_without_table(monkeypatch):
+    # E：两次都只有 4 行 → 返回 error，且结果里没有 table
+    monkeypatch.setattr(
+        job_profile, "chat", lambda messages, **kwargs: json.dumps(_job_table(4), ensure_ascii=False)
+    )
+
+    result = match_job("简历" * 30, "后端开发", "")
+
+    assert result["error"] == "模型返回格式异常，请重试"
+    assert "table" not in result
+    assert "match" not in result
+
+
+def test_match_job_unusual_job_still_five_rows(monkeypatch):
+    # F：冷门岗位 → 模型仍按 schema 返回 5 行 unknown，接口不抛异常
+    monkeypatch.setattr(
+        job_profile,
+        "chat",
+        lambda messages, **kwargs: json.dumps(_job_table(5, level="unknown"), ensure_ascii=False),
+    )
+
+    result = match_job("简历" * 30, "殡葬礼仪师", "")
+
+    assert "error" not in result
+    assert len(result["table"]) == 5
+    assert all(row["level"] == "unknown" for row in result["table"])
 
 
 def test_partial_when_both_attempts_incomplete(monkeypatch):

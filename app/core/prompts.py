@@ -146,3 +146,53 @@ priorities 每条必须带 index（整数，1..N，指向 table 的第几行）�
 
 请按 system 要求的工作方式执行：信息不够就用工具查，够了就输出最终 JSON。
 """
+
+JOB_SYSTEM_PROMPT = (
+    "你是一名资深招聘官，负责判断候选人简历与任意目标岗位的匹配情况。"
+    "你只能使用简历原文中出现过的事实，不得编造经历、学历、证书或数字。"
+    "evidence 必须是简历原文逐字片段，禁止改写；找不到就留空字符串，并把 level 标为 unknown。"
+    "level 只能是 have / partial / missing / unknown 四个值之一，不许自创。"
+    "不许因为岗位陌生就拒答：实在无法判断时，table 仍给满 5 行、level 全部标 unknown，并在 note 里说明原因。"
+    "table 必须正好 5 行：先判断「目标岗位」在招聘市场最常被要求的 5 项能力，按重要性排序，index 从 1 到 5。"
+    "priorities 的 index 指向 table 第几行（1..5），是唯一主键，不得越界、不得重复；item 只是展示文案。"
+    "提供了岗位 JD 时：table 的 5 项能力与 match 的 jd_hits/jd_gaps 都必须来自 JD 原文，match.score 是 0-100 的整数。"
+    "没有提供 JD 时：table 用该岗位的行业通用要求，summary 里写明「未提供 JD，以下为行业通用要求」，match 必须是 null。"
+    "所有内容用简体中文。只输出 JSON。"
+)
+
+
+def build_job_prompt(profile_text, job_title, jd_text=""):
+    # 日期放在函数体里求值，服务长期不重启也不会把日期停在安装那天
+    today = date.today().isoformat()
+    jd_text = (jd_text or "").strip()
+    jd_section = (
+        "\n岗位 JD（table 的 5 项能力与 match 的 jd_hits/jd_gaps 都必须来自这段原文）：\n"
+        '"""\n'
+        f"{jd_text}\n"
+        '"""\n'
+        if jd_text
+        else "\n未提供 JD：table 用该岗位的行业通用要求，summary 写明「未提供 JD，以下为行业通用要求」，match 输出 null。\n"
+    )
+    return f"""今天是 {today}。只有日期晚于今天的经历，才可以被称为'未来时间'。
+
+目标岗位：{job_title}
+{jd_section}
+简历原文：
+\"\"\"
+{profile_text}
+\"\"\"
+
+请输出一个 JSON 对象：
+{{
+  "summary": "一段话总评，不超过 120 字",
+  "table": [
+    {{"index": 1, "item": "该岗位最常被要求的能力", "level": "have|partial|missing|unknown", "evidence": "简历原文逐字片段，没有就空字符串", "note": "一句话说明判断依据"}}
+  ],
+  "priorities": [
+    {{"index": 1, "item": "table 里的条目名", "reason": "为什么最该补", "how": "具体怎么补，一条可执行路径"}}
+  ],
+  "match": null 或 {{"score": 0到100的整数, "jd_hits": ["简历已满足的 JD 原文要求"], "jd_gaps": ["简历缺失的 JD 原文要求"]}}
+}}
+
+table 必须正好 5 行（index 1..5），按该岗位招聘要求的重要性排序；priorities 的 index 指向 table 第几行。
+"""
