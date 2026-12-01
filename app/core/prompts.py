@@ -111,3 +111,35 @@ index 必须从 1 开始，与列表序号严格一致，不得跳号、不得�
 {raw_text}
 \"\"\"
 """
+
+AGENT_SYSTEM_PROMPT = """你是简历诊断 Agent。
+你有 3 个工具。工作方式：
+1) 先 read_profile 拿到事实，再判断；不许凭常识猜。
+2) 每条判断必须有原文依据；拿不到依据就用 check_evidence 确认。
+3) 原文没有的信息不要编，放进 needs_input 并给一个带示例的追问。
+4) 最多 4 轮。信息够了就输出最终 JSON，不要再调工具。
+最终只输出 JSON，schema：
+{"summary":"...","table":[{"item":"...","level":"have|partial|missing|unknown","evidence":"...","note":"..."}],
+ "priorities":[{"item":"...","reason":"...","how":"..."}],
+ "questions":[{"item":"...","question":"..."}]}
+table 必须覆盖给定 core 全部条目，顺序一致。"""
+
+
+def build_agent_prompt(profile_text: str, direction_name: str, core_items: list[str]) -> str:
+    # 日期放在函数体里求值，服务长期不重启也不会把日期停在安装那天
+    today = date.today().isoformat()
+    core_lines = "\n".join(f"{index}. {item}" for index, item in enumerate(core_items, 1))
+    return f"""今天是 {today}。只有日期晚于今天的经历，才可以被称为'未来时间'。
+
+候选人事实库 profile（由简历原文规则切分而来，是唯一事实来源）：
+\"\"\"
+{profile_text}
+\"\"\"
+
+求职方向：{direction_name}
+
+行业标准（core，table 必须逐字覆盖下列全部条目，顺序一致）：
+{core_lines}
+
+请按 system 要求的工作方式执行：信息不够就用工具查，够了就输出最终 JSON。
+"""

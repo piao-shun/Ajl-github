@@ -38,6 +38,22 @@ def chat(messages, temperature=0.3, json_mode=False):
     return resp.choices[0].message.content or ""
 
 
+def chat_raw(messages, tools=None, temperature=0.3) -> dict:
+    """返回原始 message 字典：{"role":"assistant","content":...,"tool_calls":[...]}。
+
+    供 Agent 工具循环使用；tool 模式与 json_object 互斥，因此不支持 json_mode。
+    """
+    kwargs = {
+        "model": config.MODEL,
+        "messages": messages,
+        "temperature": temperature,
+    }
+    if tools:
+        kwargs["tools"] = tools
+    resp = get_client().chat.completions.create(**kwargs)
+    return resp.choices[0].message.model_dump(exclude_none=True)
+
+
 def _safe_json(text):
     # 模型有时会把 JSON 包在 ```json ... ``` 里，先剥掉再解析
     text = text.strip()
