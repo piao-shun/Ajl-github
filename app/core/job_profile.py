@@ -171,24 +171,63 @@ def normalize_direction_result(
             }
         )
 
-    # priorities 用归一化匹配回表格里的标准条目，避免 key 或空格差异导致丢失
-    table_by_text = {_normalize_text(row["item"]): row["item"] for row in table}
+    # priorities 三级绑定：index 主键 → item 宽松匹配 → 保留原文兜底，绝不静默丢弃。
+    # 模型生成的自然语言不能当主键做全等匹配，否则自由描述会被整块过滤掉。
     priorities = []
     for entry in data.get("priorities") or []:
         if not isinstance(entry, dict):
             continue
-        canonical = table_by_text.get(_normalize_text(_row_item(entry)))
-        if canonical:
+        item_text = _row_item(entry)
+        matched_row = None
+
+        # 一级：index 指向 table 第几行（1..N），越界视同无 index
+        try:
+            idx = int(entry.get("index"))
+        except (TypeError, ValueError):
+            idx = None
+        if idx is not None and 1 <= idx <= len(table):
+            matched_row = table[idx - 1]
+
+        # 二级：item 宽松匹配（归一化全等 → 双向包含）
+        if matched_row is None and item_text:
+            normalized = _normalize_text(item_text)
+            if normalized:
+                for row in table:
+                    if _normalize_text(row["item"]) == normalized:
+                        matched_row = row
+                        break
+            if matched_row is None:
+                for row in table:
+                    row_norm = _normalize_text(row["item"])
+                    if row_norm and (row_norm in normalized or normalized in row_norm):
+                        matched_row = row
+                        break
+
+        if matched_row is not None:
             priorities.append(
                 {
-                    "item": canonical,
+                    "item": matched_row["item"],
                     "reason": entry.get("reason", "") or "",
                     "how": entry.get("how", "") or "",
+                    "level": matched_row["level"],
+                }
+            )
+        else:
+            # 三级：都不命中也保留原文，丢弃等于静默失败
+            priorities.append(
+                {
+                    "item": item_text,
+                    "reason": entry.get("reason", "") or "",
+                    "how": entry.get("how", "") or "",
+                    "level": "unknown",
                 }
             )
 
     # 调试信息：匹配命中的序号；原始返回由 match_direction 补两次内容
-    debug = {"matched_indexes": matched_indexes}
+    debug = {
+        "matched_indexes": matched_indexes,
+        "priorities_raw_count": len(data.get("priorities") or []),
+    }
 
     return {
         "direction": direction,

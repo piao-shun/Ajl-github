@@ -56,7 +56,7 @@ def test_invalid_level_is_normalized_to_unknown():
     assert [row["item"] for row in result["table"]] == ["A", "B"]
 
 
-def test_priorities_outside_table_are_dropped():
+def test_priorities_outside_table_are_kept_as_unknown():
     profile = {"core": [{"item": "A"}, {"item": "B"}]}
     data = {
         "summary": "测试",
@@ -69,9 +69,62 @@ def test_priorities_outside_table_are_dropped():
 
     result = normalize_direction_result(data, "backend", profile)
 
-    table_items = {row["item"] for row in result["table"]}
-    assert all(entry["item"] in table_items for entry in result["priorities"])
-    assert [entry["item"] for entry in result["priorities"]] == ["A"]
+    # 匹配上的绑定表格条目；匹配不上的保留原文，绝不静默丢弃
+    assert [entry["item"] for entry in result["priorities"]] == ["A", "表外项"]
+    assert result["priorities"][0]["level"] == "have"
+    assert result["priorities"][1]["level"] == "unknown"
+
+
+def test_priority_index_binds_table_row():
+    # A：index 正确 → 绑定对应行，item 换成 profile 的标准文字
+    profile = {"core": [{"item": "数据库与 SQL"}, {"item": "HTTP / REST"}, {"item": "编程语言"}]}
+    data = {
+        "summary": "测试",
+        "table": [
+            {"index": 1, "item": "数据库与SQL", "level": "missing", "evidence": "", "note": ""}
+        ],
+        "priorities": [{"index": 1, "item": "随便写的描述", "reason": "r", "how": "h"}],
+    }
+
+    result = normalize_direction_result(data, "backend", profile)
+
+    assert result["priorities"][0]["item"] == "数据库与 SQL"
+    assert result["priorities"][0]["level"] == "missing"
+
+
+def test_priority_out_of_range_index_falls_back_to_fuzzy_match():
+    # B：index 越界 + item 差一个空格 → 宽松匹配命中
+    profile = {"core": [{"item": "数据库与 SQL"}, {"item": "HTTP / REST"}, {"item": "编程语言"}]}
+    data = {
+        "summary": "测试",
+        "table": [
+            {"index": 1, "item": "数据库与SQL", "level": "missing", "evidence": "", "note": ""}
+        ],
+        "priorities": [{"index": 9, "item": "数据库与 SQL", "reason": "r", "how": "h"}],
+    }
+
+    result = normalize_direction_result(data, "backend", profile)
+
+    assert result["priorities"][0]["item"] == "数据库与 SQL"
+    assert result["priorities"][0]["level"] == "missing"
+
+
+def test_priority_unmatched_is_kept_not_dropped():
+    # C：index 与 item 都不匹配 → 保留原文，level 标 unknown
+    profile = {"core": [{"item": "数据库与 SQL"}, {"item": "HTTP / REST"}, {"item": "编程语言"}]}
+    data = {
+        "summary": "测试",
+        "table": [
+            {"index": 1, "item": "数据库与SQL", "level": "missing", "evidence": "", "note": ""}
+        ],
+        "priorities": [{"item": "补一个可运行的后端项目", "reason": "r", "how": "h"}],
+    }
+
+    result = normalize_direction_result(data, "backend", profile)
+
+    assert len(result["priorities"]) == 1
+    assert result["priorities"][0]["level"] == "unknown"
+    assert result["priorities"][0]["item"] == "补一个可运行的后端项目"
 
 
 def test_direction_prompt_does_not_regress_jd_prompt():

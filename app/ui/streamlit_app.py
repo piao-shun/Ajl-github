@@ -172,6 +172,9 @@ def render_direction(result, profile):
             st.markdown(f"**{entry.get('item', '')}**")
             st.markdown(f"- 为什么：{entry.get('reason', '')}")
             st.markdown(f"- 怎么补：{entry.get('how', '')}")
+    elif any(row.get("level") in ("missing", "partial") for row in result.get("table", [])):
+        # 表格里有缺口却没有任何补强建议：明确提示，不允许整块空白
+        st.info("模型没有给出补强建议，可点重新诊断")
 
     if result.get("trace"):
         render_agent_trace(result["trace"])

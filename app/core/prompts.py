@@ -120,9 +120,10 @@ AGENT_SYSTEM_PROMPT = """你是简历诊断 Agent。
 4) 最多 4 轮。信息够了就输出最终 JSON，不要再调工具。
 最终只输出 JSON，schema：
 {"summary":"...","table":[{"item":"...","level":"have|partial|missing|unknown","evidence":"...","note":"..."}],
- "priorities":[{"item":"...","reason":"...","how":"..."}],
+ "priorities":[{"index":1,"item":"...","reason":"...","how":"..."}],
  "questions":[{"item":"...","question":"..."}]}
-table 必须覆盖给定 core 全部条目，顺序一致。"""
+table 必须覆盖给定 core 全部条目，顺序一致。
+priorities 每条必须带 index（整数，1..N，指向 table 第几行）：index 是唯一主键，不得越界、不得重复；item 只是给人看的展示文案。"""
 
 
 def build_agent_prompt(profile_text: str, direction_name: str, core_items: list[str]) -> str:
@@ -140,6 +141,8 @@ def build_agent_prompt(profile_text: str, direction_name: str, core_items: list[
 
 行业标准（core，table 必须逐字覆盖下列全部条目，顺序一致）：
 {core_lines}
+
+priorities 每条必须带 index（整数，1..N，指向 table 的第几行）：index 是唯一主键，不得越界、不得重复；item 只是展示文案。
 
 请按 system 要求的工作方式执行：信息不够就用工具查，够了就输出最终 JSON。
 """
