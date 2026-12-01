@@ -376,12 +376,14 @@ def _normalize_job_row(row, position):
     }
 
 
-def match_job(profile, job_title, jd_text=""):
+def match_job(resume_text, job_title, jd_text=""):
     """按任意目标岗位做一次能力诊断；有 JD 时附带逐条匹配结果。
 
-    profile 参数是简历原文文本。旧的 match_direction / 方向逻辑保留，但不再被 UI 主路径调用。
+    resume_text 参数是**简历原文文本**（不是 build_profile 的事实库 dict）。
+    若将来要改成接收 dict，必须同时改 UI 与测试的调用点，不要两种语义并存。
+    旧的 match_direction / 方向逻辑保留，但不再被 UI 主路径调用。
     """
-    profile_text = str(profile or "").strip()
+    profile_text = str(resume_text or "").strip()
     job = str(job_title or "").strip()
     if not job:
         return {"error": "请先填写目标岗位"}
