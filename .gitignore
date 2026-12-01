@@ -6,6 +6,7 @@ __pycache__/
 venv/
 data/uploads/*
 data/outputs/*
+data/profiles/
 !data/uploads/.gitkeep
 !data/outputs/.gitkeep
 .codeartsdoer/

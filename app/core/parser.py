@@ -38,6 +38,32 @@ def _split_sections(lines):
     return sections
 
 
+def split_text_sections(raw_text: str) -> dict:
+    """把纯文本按章节切开，键名与 SECTION_HINTS 一致。
+
+    返回 {章节标题: [该章节下的行, ...]}；同名章节的行合并进同一个键。
+    标题判定复用 _is_heading；与 _split_sections 的差别：标题后没有内容行时，
+    该章节以空列表保留（标题行信息不丢，由 build_profile 的空章节回填兜底），
+    因此这里不复用 _split_sections（它会把孤立标题整个丢掉），但判定规则同源。
+    """
+    grouped = {}
+    current_title = "基本信息"
+    for raw in str(raw_text or "").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if _is_heading(line):
+            # 给上一个标题留位置：若它一直没等到内容行，就以空章节保留
+            if current_title != "基本信息":
+                grouped.setdefault(current_title, [])
+            current_title = line
+        else:
+            grouped.setdefault(current_title, []).append(line)
+    if current_title != "基本信息":
+        grouped.setdefault(current_title, [])
+    return grouped
+
+
 def _read_docx(path: Path):
     doc = Document(str(path))
     lines = [p.text for p in doc.paragraphs]

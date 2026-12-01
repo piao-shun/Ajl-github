@@ -35,6 +35,13 @@ JD_MAX_CHARS = 3000
 # 方向诊断时，用户背景最多传 200 字
 DIRECTION_BG_MAX_CHARS = 200
 
+# Agent 事实库 profile：LOCAL_STORE=1 才落盘到 data/profiles/；云端文件系统是临时的，默认不落盘
+LOCAL_STORE = os.getenv("LOCAL_STORE", "0") == "1"
+PROFILE_DIR = DATA_DIR / "profiles"
+
+# Agent 循环最大轮数（任务单一，比通用 Agent 少）
+AGENT_MAX_ROUNDS = int(os.getenv("AGENT_MAX_ROUNDS", "4"))
+
 # 换文件时需要清空的结果缓存 key；清空必须发生在渲染结果之前
 RESULT_STATE_KEYS = (
     "analysis",
