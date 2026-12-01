@@ -56,32 +56,48 @@ def run_agent(profile: dict, direction: str, max_rounds: int | None = None) -> d
                 except json.JSONDecodeError:
                     args = {}
                     arg_error = True
-                # 指纹判重：参数解析失败时用原始串，避免不同的错参数被当成同一个
                 if arg_error:
-                    fp = f"{name}::raw::{raw_args}"
+                    # 参数非法就不执行：空参数跑出的"正常结果"会骗过模型（参数错却照样执行）
+                    content = {
+                        "error": (
+                            f"工具 {name} 的参数不是合法 JSON"
+                            f"（原文前 100 字：{raw_args[:100]}）。请修正参数后重新调用。"
+                        )
+                    }
+                    trace.append(
+                        {
+                            "round": round_no,
+                            "tool": name,
+                            "args_hash": raw_args[:8],
+                            "blocked": False,
+                            "arg_error": True,
+                        }
+                    )
                 else:
+                    # 指纹判重：只有真正执行过的调用才计数，错参数不计入重复
                     fp = f"{name}::{json.dumps(args, sort_keys=True, ensure_ascii=False)}"
-                counts[fp] = counts.get(fp, 0) + 1
-                if counts[fp] == 2:
-                    content = {"error": DEDUP_BLOCK}
-                elif counts[fp] >= 3:
-                    return {"error": DEDUP_ABORT, "trace": trace}
-                else:
-                    content = execute_tool(name, args, profile)
+                    counts[fp] = counts.get(fp, 0) + 1
+                    if counts[fp] == 2:
+                        content = {"error": DEDUP_BLOCK}
+                    elif counts[fp] >= 3:
+                        return {"error": DEDUP_ABORT, "trace": trace}
+                    else:
+                        content = execute_tool(name, args, profile)
+                    trace.append(
+                        {
+                            "round": round_no,
+                            "tool": name,
+                            "args_hash": fp[:8],
+                            "blocked": counts[fp] > 1,
+                            "arg_error": False,
+                        }
+                    )
                 # 回填必须紧跟带 tool_calls 的 assistant 消息，且 tool_call_id 一一对应
                 messages.append(
                     {
                         "role": "tool",
                         "tool_call_id": tc["id"],
                         "content": json.dumps(content, ensure_ascii=False),
-                    }
-                )
-                trace.append(
-                    {
-                        "round": round_no,
-                        "tool": name,
-                        "args_hash": fp[:8],
-                        "blocked": counts[fp] > 1,
                     }
                 )
         else:
@@ -93,6 +109,15 @@ def run_agent(profile: dict, direction: str, max_rounds: int | None = None) -> d
                 }
             )
             msg = chat_raw(messages, tools=None)
+            # 收尾本身也留痕：面试讲"它到底跑了几步"时能看出是强制结束的
+            trace.append(
+                {
+                    "round": max_rounds + 1,
+                    "tool": "__finalize__",
+                    "blocked": False,
+                    "arg_error": False,
+                }
+            )
 
         data = _safe_json(msg.get("content") or "")
         if not isinstance(data, dict) or not data:

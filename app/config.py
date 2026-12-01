@@ -46,6 +46,9 @@ AGENT_MAX_ROUNDS = int(os.getenv("AGENT_MAX_ROUNDS", "4"))
 RESULT_STATE_KEYS = (
     "analysis",
     "direction_result",
+    "agent_result",
+    "agent_key",
+    "direction_mode",
     "active_view",
     "jd_used",
     "jd_fingerprint",

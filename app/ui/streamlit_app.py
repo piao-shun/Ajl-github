@@ -27,14 +27,17 @@ for _secret_key in ("DEEPSEEK_API_KEY", "DEEPSEEK_BASE_URL", "DEEPSEEK_MODEL", "
         os.environ[_secret_key] = str(_secrets[_secret_key])
 
 from app import config
+from app.core.agent import run_agent
 from app.core.exporter import build_docx, build_pdf
 from app.core.job_profile import load_profiles, match_direction, search_url
 from app.core.llm import analyze_resume
 from app.core.parser import parse_resume
+from app.core.profile import build_profile
 
 st.set_page_config(page_title="简历助手 jl", layout="wide")
 st.title("简历助手 jl")
 st.caption("上传简历 → AI 给出针对性修改意见 → 导出 Word / PDF")
+st.caption("直线匹配 = 一次调用出结果；Agent 循环 = 模型自主调工具，更慢但可追溯。")
 
 # 访问口令：只有设置了 ACCESS_CODE 才生效，本地不设则完全跳过
 _access_code = os.getenv("ACCESS_CODE", "").strip()
@@ -111,6 +114,22 @@ def render_analysis(analysis):
             st.markdown(f"- {step}")
 
 
+def render_agent_trace(trace):
+    # Agent 轨迹：它到底跑了几步、哪次被拦截、哪次参数错了
+    rows = [
+        {
+            "轮次": entry.get("round"),
+            "工具": entry.get("tool"),
+            "参数指纹": entry.get("args_hash", ""),
+            "拦截": "是" if entry.get("blocked") else "否",
+            "参数错误": "是" if entry.get("arg_error") else "否",
+        }
+        for entry in trace
+    ]
+    with st.expander("Agent 轨迹"):
+        st.table(rows)
+
+
 def render_direction(result, profile):
     total = len(profile.get("core", []))
     if result.get("partial"):
@@ -153,6 +172,9 @@ def render_direction(result, profile):
             st.markdown(f"**{entry.get('item', '')}**")
             st.markdown(f"- 为什么：{entry.get('reason', '')}")
             st.markdown(f"- 怎么补：{entry.get('how', '')}")
+
+    if result.get("trace"):
+        render_agent_trace(result["trace"])
 
     keywords = profile.get("search_keywords") or []
     if keywords:
@@ -250,6 +272,9 @@ with right:
     tab_direction, tab_jd = st.tabs(["方向诊断", "JD 精筛"])
 
     with tab_direction:
+        diag_mode = st.radio(
+            "诊断模式", ["直线匹配", "Agent 循环"], horizontal=True, key="diag_mode"
+        )
         if st.button("诊断这个方向", type="primary", disabled=(not selected_direction)):
             if not selected_direction:
                 st.warning("先在上方选择一个方向")
@@ -260,16 +285,26 @@ with right:
                 if len(direction_text) > MAX_CHARS:
                     direction_text = direction_text[:MAX_CHARS]
                     st.warning("简历较长，仅分析前 15000 字")
-                with st.spinner("AI 正在诊断方向..."):
-                    st.session_state["direction_result"] = match_direction(
-                        direction_text,
-                        selected_direction,
-                        profiles[selected_direction],
-                        background,
-                    )
-                    st.session_state["direction_key"] = selected_direction
-                    # 两块结果互斥：只显示最近一次操作的那一块
-                    st.session_state["active_view"] = "direction"
+                if diag_mode == "Agent 循环":
+                    with st.spinner("Agent 正在诊断方向（自主调工具，可能更慢）..."):
+                        # 事实库只放内存；LOCAL_STORE 默认关闭，不落盘
+                        profile = build_profile(direction_text)
+                        st.session_state["agent_result"] = run_agent(profile, selected_direction)
+                        st.session_state["agent_key"] = selected_direction
+                        st.session_state["direction_mode"] = "agent"
+                        st.session_state["active_view"] = "direction"
+                else:
+                    with st.spinner("AI 正在诊断方向..."):
+                        st.session_state["direction_result"] = match_direction(
+                            direction_text,
+                            selected_direction,
+                            profiles[selected_direction],
+                            background,
+                        )
+                        st.session_state["direction_key"] = selected_direction
+                        st.session_state["direction_mode"] = "line"
+                        # 两块结果互斥：只显示最近一次操作的那一块
+                        st.session_state["active_view"] = "direction"
 
     with tab_jd:
         if st.button("生成修改意见", type="primary"):
@@ -296,25 +331,34 @@ with right:
 
 active_view = st.session_state.get("active_view")
 
-direction_result = st.session_state.get("direction_result")
-if active_view == "direction" and direction_result:
-    st.divider()
-    if "error" in direction_result:
-        # 模型出错和简历没写要彻底分开：这里只报错，绝不渲染“未体现”表格
-        st.error(direction_result["error"])
-        error_debug = direction_result.get("debug") or {}
-        if error_debug:
-            with st.expander("查看模型原始返回（调试）"):
-                st.write(f"问题：{error_debug.get('problems', [])}")
-                st.write("第一次返回（截断 800 字）：")
-                st.text(error_debug.get("raw_first", ""))
-                if error_debug.get("raw_second"):
-                    st.write("第二次返回（截断 800 字）：")
-                    st.text(error_debug.get("raw_second", ""))
+if active_view == "direction":
+    # 两种模式的结果分开存（direction_result / agent_result），互不覆盖；
+    # 渲染时按"最近一次诊断用的模式"取对应结果
+    if st.session_state.get("direction_mode") == "agent":
+        result = st.session_state.get("agent_result")
+        direction_profile = profiles.get(st.session_state.get("agent_key", ""))
     else:
+        result = st.session_state.get("direction_result")
         direction_profile = profiles.get(st.session_state.get("direction_key", ""))
-        if direction_profile:
-            render_direction(direction_result, direction_profile)
+    if result:
+        st.divider()
+        if "error" in result:
+            # 模型出错和简历没写要彻底分开：这里只报错，绝不渲染"未体现"表格
+            st.error(result["error"])
+            if result.get("trace"):
+                render_agent_trace(result["trace"])
+            error_debug = result.get("debug") or {}
+            if error_debug:
+                with st.expander("查看模型原始返回（调试）"):
+                    st.write(f"问题：{error_debug.get('problems', [])}")
+                    st.write("第一次返回（截断 800 字）：")
+                    st.text(error_debug.get("raw_first", ""))
+                    if error_debug.get("raw_second"):
+                        st.write("第二次返回（截断 800 字）：")
+                        st.text(error_debug.get("raw_second", ""))
+        else:
+            if direction_profile:
+                render_direction(result, direction_profile)
 
 analysis = st.session_state.get("analysis")
 if active_view == "jd" and analysis:

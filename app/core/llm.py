@@ -47,6 +47,8 @@ def chat_raw(messages, tools=None, temperature=0.3) -> dict:
         "model": config.MODEL,
         "messages": messages,
         "temperature": temperature,
+        # 工具循环里模型话痨会烧 token，单轮输出上限 2048
+        "max_tokens": 2048,
     }
     if tools:
         kwargs["tools"] = tools

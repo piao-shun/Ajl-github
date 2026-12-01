@@ -90,3 +90,97 @@ def test_agent_chat_error_returns_error_dict(monkeypatch):
 
     # 异常在边界被捕获成 error dict，不向上抛
     assert "网络炸了" in result["error"]
+
+def test_agent_finalize_when_rounds_exhausted(monkeypatch):
+    # 用例 D：轮数用完仍在调工具 → 强制收尾，最后一轮不再带 tools
+    responses = [_tool_call_msg(), _text_msg(FINAL_JSON)]
+    tools_seen = []
+    state = {"n": 0}
+
+    def fake_chat_raw(messages, tools=None, temperature=0.3):
+        tools_seen.append(tools)
+        idx = state["n"]
+        state["n"] += 1
+        return responses[idx] if idx < len(responses) else responses[-1]
+
+    monkeypatch.setattr(agent, "chat_raw", fake_chat_raw)
+    result = run_agent(PROFILE, "backend", max_rounds=1)
+
+    assert len(tools_seen) == 2
+    assert tools_seen[0] == agent.TOOL_DEFINITIONS
+    assert tools_seen[1] is None
+    assert result["table"]
+    assert "error" not in result
+    assert result["trace"][-1]["tool"] == "__finalize__"
+    assert result["trace"][-1]["round"] == 2
+
+
+def test_agent_aborts_on_third_duplicate(monkeypatch):
+    # 用例 E：同一 tool_call 连续 3 次 → 返回 DEDUP_ABORT，不再继续
+    responses = [_tool_call_msg(), _tool_call_msg(), _tool_call_msg(), _text_msg(FINAL_JSON)]
+    state = {"n": 0}
+
+    def fake_chat_raw(messages, tools=None, temperature=0.3):
+        idx = state["n"]
+        state["n"] += 1
+        return responses[idx] if idx < len(responses) else responses[-1]
+
+    monkeypatch.setattr(agent, "chat_raw", fake_chat_raw)
+    result = run_agent(PROFILE, "backend")
+
+    assert result["error"] == agent.DEDUP_ABORT
+    assert "trace" in result
+
+
+def test_agent_bad_args_skips_execution(monkeypatch):
+    # 用例 F：参数非法 → 不执行工具，回填"不是合法 JSON"，trace 标 arg_error
+    exec_names = []
+    tool_contents = []
+
+    def fake_execute_tool(name, args, profile):
+        exec_names.append(name)
+        return {"section": "education", "items": []}
+
+    bad = _tool_call_msg(call_id="call_bad", arguments='{"section": education}')
+    responses = [bad, _text_msg(FINAL_JSON)]
+    state = {"n": 0}
+
+    def fake_chat_raw(messages, tools=None, temperature=0.3):
+        tool_contents.extend(m["content"] for m in messages if m.get("role") == "tool")
+        idx = state["n"]
+        state["n"] += 1
+        return responses[idx] if idx < len(responses) else responses[-1]
+
+    monkeypatch.setattr(agent, "chat_raw", fake_chat_raw)
+    monkeypatch.setattr(agent, "execute_tool", fake_execute_tool)
+    result = run_agent(PROFILE, "backend")
+
+    assert exec_names == []
+    assert any("不是合法 JSON" in c for c in tool_contents)
+    assert result["trace"][0]["arg_error"] is True
+    assert "error" not in result
+
+
+def test_agent_arg_error_not_counted_as_duplicate(monkeypatch):
+    # 用例 G：错参数不计入重复——错 2 次 + 对 1 次，只真正执行正确那次
+    exec_calls = []
+    bad = _tool_call_msg(call_id="call_1", arguments='{"section": education}')
+    good = _tool_call_msg(call_id="call_2")
+    responses = [bad, bad, good, _text_msg(FINAL_JSON)]
+    state = {"n": 0}
+
+    def fake_execute_tool(name, args, profile):
+        exec_calls.append((name, args))
+        return {"section": "education", "items": []}
+
+    def fake_chat_raw(messages, tools=None, temperature=0.3):
+        idx = state["n"]
+        state["n"] += 1
+        return responses[idx] if idx < len(responses) else responses[-1]
+
+    monkeypatch.setattr(agent, "chat_raw", fake_chat_raw)
+    monkeypatch.setattr(agent, "execute_tool", fake_execute_tool)
+    result = run_agent(PROFILE, "backend")
+
+    assert exec_calls == [("read_profile", {"section": "education"})]
+    assert [entry["arg_error"] for entry in result["trace"]] == [True, True, False]
